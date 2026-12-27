@@ -292,7 +292,7 @@ Stop at the first error, note which steps finished, and undo only those.
 
 ## Automatic internal previews
 
-At 00, 04, 08, 12, 16 and 20 Vietnam time, the workflow checks main for changes.
+At 00:07, 04:07, 08:07, 12:07, 16:07 and 20:07 Vietnam time, the workflow checks main for changes.
 To run early, select **Run workflow** on main and choose **ship-now**.
 Leave the build number and SHA blank. This follows the same checks and queue.
 Existing pull request checks stay in CI. Main app pushes compile without signing.
@@ -309,8 +309,18 @@ Remove it once the first indexed upload is visible in Apple. Missing, expired,
 ambiguous or mismatched evidence stops the run. Reconcile the original delivery
 before retrying. Never infer a receipt from the current tip or run counter.
 
-Only changes to the app, its workspace dependencies, their locked packages
-or their patches trigger compilation for delivery. To pause scheduled and
+Before upload the workflow saves an immutable `easy-ios-attempt-<number>`
+artifact. Both planning and the final preflight refuse a number with an existing
+attempt or receipt, even on partial reruns. A later Android retry preserves the
+original successful iOS evidence. Both records have a 90-day retention request.
+Reconcile any unresolved attempt before expiry. If Apple accepted the build,
+verify the number and source and restore the receipt pin under review. Only
+after Apple confirms no upload and no transfer is active may an administrator
+clear an abandoned attempt. Expiry alone never proves a failed transfer.
+
+Changes anywhere in the app folder (including tests and distribution scripts),
+its workspace dependencies, their locked packages
+or their patches trigger compilation for delivery. Environment-only edits do not. To pause scheduled and
 ship-now runs, set repository variable `EASY_RELEASE_HOLD` to a JSON object
 such as `{"reason":"Maintenance","until":"2026-12-28T09:00:00Z"}`.
 Use UTC seconds. Delete the variable to resume early. A hold applies to new

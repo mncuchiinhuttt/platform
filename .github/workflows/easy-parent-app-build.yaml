@@ -1,10 +1,10 @@
 name: EASY Parent App Build
 run-name: EASY Parent App Build (${{ inputs.platform || 'internal' }} ${{ github.run_number }})
 
-# UTC hours correspond to 00, 04, 08, 12, 16 and 20 in Vietnam.
+# Seven minutes past 00, 04, 08, 12, 16 and 20 in Vietnam.
 on:
   schedule:
-    - cron: '0 1,5,9,13,17,21 * * *'
+    - cron: '7 1,5,9,13,17,21 * * *'
   push:
     branches: [main]
     paths:
@@ -498,10 +498,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EASY_RELEASE_HOLD: ${{ vars.EASY_RELEASE_HOLD }}
-        run: node apps/easy-learning-center-react-native/distribution/train.mjs --current
+        run: node apps/easy-learning-center-react-native/distribution/train.mjs --attempt
+      - name: Reserve this Apple build before contacting the uploader
+        id: attempt
+        if: steps.current.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: easy-ios-attempt-${{ needs.check-ios.outputs.number }}
+          path: ${{ runner.temp }}/easy-attempt.txt
+          if-no-files-found: error
+          retention-days: 90
       - name: Upload to internal TestFlight
         id: deliver
-        if: steps.current.outputs.ready == 'true'
+        if: steps.current.outputs.ready == 'true' && steps.attempt.outcome == 'success' && steps.attempt.outputs.artifact-id != ''
         env:
           EASY_ASC_PRIVATE_KEY: ${{ secrets.EASY_ASC_PRIVATE_KEY }}
           EASY_APPLE_TEAM_ID: ${{ vars.EASY_APPLE_TEAM_ID }}

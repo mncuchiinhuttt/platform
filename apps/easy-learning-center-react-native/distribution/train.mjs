@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
   assertGitHubAncestor,
@@ -59,25 +60,32 @@ export function receipt(number, initial, get) {
   assert.equal(run.head_sha, artifact.workflow_run.head_sha);
   assert.match(run.head_sha, sha);
   assert.ok(Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0);
-  const { jobs } = get(
-    'actions/runs/' + id + '/attempts/' + run.run_attempt + '/jobs?per_page=100'
-  );
+  // Failed Android checks may have been rerun after a successful iOS upload.
   const prefix = 'EASY TestFlight ' + number + ' ';
-  const uploads = jobs.filter((job) => job.name.startsWith(prefix));
-  assert.equal(uploads.length, 1, 'Missing unique EASY upload job');
-  const [job] = uploads;
-  assert.equal(job.conclusion, 'success');
-  assert.ok(
-    job.steps.some(
-      (step) =>
-        step.name === 'Upload to internal TestFlight' &&
-        step.conclusion === 'success'
-    )
-  );
-  const source = job.name.slice(prefix.length);
-  assert.match(source, sha);
-  assert.equal(source, run.head_sha);
-  return source;
+  const completions = new Set();
+  for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+    const { jobs, total_count: count } = get(
+      'actions/runs/' + id + '/attempts/' + attempt + '/jobs?per_page=100'
+    );
+    assert.equal(jobs.length, count, 'Incomplete EASY job list');
+    // A partial retry copies completed jobs with new IDs but keeps step times.
+    for (const job of jobs) {
+      if (!job.name.startsWith(prefix) || job.conclusion !== 'success')
+        continue;
+      for (const step of job.steps) {
+        if (
+          step.name !== 'Upload to internal TestFlight' ||
+          step.conclusion !== 'success'
+        )
+          continue;
+        assert.equal(job.name.slice(prefix.length), run.head_sha);
+        assert.match(step.completed_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u);
+        completions.add(step.completed_at);
+      }
+    }
+  }
+  assert.equal(completions.size, 1, 'Missing unique successful EASY upload');
+  return run.head_sha;
 }
 
 // Follow Bun's nested resolution keys as well as transitive workspace links.
@@ -200,12 +208,31 @@ export function current(source, main, now = Date.now()) {
   assert.match(source, sha);
   assert.match(main, sha);
   if (source === main) return true;
-  const hour = (new Date(now).getUTCHours() + 7) % 24;
-  const next = String((hour - (hour % 4) + 4) % 24).padStart(2, '0');
+  const time = new Date(now);
+  const hour = (time.getUTCHours() + 7) % 24;
+  const offset = hour % 4 === 0 && time.getUTCMinutes() < 7 ? 0 : 4;
+  const next = String((hour - (hour % 4) + offset) % 24).padStart(2, '0');
   console.log(
-    '::notice::main moved, nothing uploaded, next try ' + next + ':00 ICT'
+    '::notice::main moved, nothing uploaded, next try ' + next + ':07 ICT'
   );
   return false;
+}
+
+export function unused(number, read) {
+  assert.match(number, /^[1-9]\d{0,8}$/u);
+  for (const kind of ['attempt', 'receipt']) {
+    const list = read(
+      'actions/artifacts?name=easy-ios-' + kind + '-' + number + '&per_page=1'
+    );
+    assert.ok(
+      list.total_count === 0 && list.artifacts.length === 0,
+      'EASY build ' +
+        number +
+        ' has a prior ' +
+        kind +
+        '. Reconcile with Apple before retrying.'
+    );
+  }
 }
 
 async function plan() {
@@ -214,21 +241,28 @@ async function plan() {
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.equal(env.GITHUB_REF, 'refs/heads/main');
   assert.ok(['schedule', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME));
+  const mode = process.argv[2];
+  assert.ok([undefined, '--current', '--attempt'].includes(mode));
+  if (mode === '--attempt') unused(env.BUILD_NUMBER, get);
   const main = get('git/ref/heads/main');
   assert.equal(main.ref, 'refs/heads/main');
   if (!current(env.GITHUB_SHA, main.object.sha)) return;
-  if (process.argv[2] === '--current') {
+  if (mode) {
+    if (mode === '--attempt')
+      writeFileSync(
+        join(env.RUNNER_TEMP, 'easy-attempt.txt'),
+        [
+          env.GITHUB_SHA,
+          env.BUILD_NUMBER,
+          env.GITHUB_RUN_ID,
+          env.GITHUB_RUN_ATTEMPT,
+        ].join(' ') + '\n',
+        { flag: 'wx', mode: 0o600 }
+      );
     appendFileSync(env.GITHUB_OUTPUT, 'ready=true\n');
     return;
   }
-  const pending = get(
-    'actions/artifacts?name=easy-ios-receipt-' + env.NEXT_BUILD + '&per_page=1'
-  );
-  assert.equal(
-    pending.total_count,
-    0,
-    'Delivery already recorded, reconcile Apple processing first'
-  );
+  unused(env.NEXT_BUILD, get);
   const base = receipt(
     String(Number(env.NEXT_BUILD) - 1),
     env.EASY_INITIAL_RECEIPT,

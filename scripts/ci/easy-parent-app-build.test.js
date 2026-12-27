@@ -47,7 +47,7 @@ function problems({ jobs, ...shared }) {
 
   rule(
     same(Object.keys(on), ['schedule', 'push', 'workflow_dispatch']) &&
-      same(on.schedule, [{ cron: '0 1,5,9,13,17,21 * * *' }]) &&
+      same(on.schedule, [{ cron: '7 1,5,9,13,17,21 * * *' }]) &&
       same(on.push, { branches: ['main'], paths: [APP + '/**'] }),
     'Vietnam timer, main app pushes and manual dispatch'
   );
@@ -170,14 +170,21 @@ function problems({ jobs, ...shared }) {
     'upload key isolated'
   );
   rule(
-    upload.steps.length === 6 &&
-      upload.steps[4].run === `node ${APP}/distribution/train.mjs --current` &&
-      last.if === "steps.current.outputs.ready == 'true'" &&
+    upload.steps.length === 7 &&
+      upload.steps[4].run === `node ${APP}/distribution/train.mjs --attempt` &&
+      upload.steps[5].id === 'attempt' &&
+      upload.steps[5].uses === jobs.receipt.steps.at(-1).uses &&
+      upload.steps[5].with.name ===
+        'easy-ios-attempt-${{ needs.check-ios.outputs.number }}' &&
+      upload.steps[5].with['if-no-files-found'] === 'error' &&
+      !upload.steps[5].with.overwrite &&
+      last.if ===
+        "steps.current.outputs.ready == 'true' && steps.attempt.outcome == 'success' && steps.attempt.outputs.artifact-id != ''" &&
       upload.steps[0].with?.ref === '${{ github.sha }}' &&
       upload.steps[1].run === ADMISSION &&
       upload.steps[3].with?.name === 'easy-ios-checked' &&
       upload.steps.every(({ uses, run }, index) =>
-        index === 1 || index === 4 || index === 5
+        index === 1 || index === 4 || index === 6
           ? !uses
           : !run && SIGNING_ACTIONS.test(uses)
       ) &&
@@ -694,7 +701,13 @@ test('EASY receipt requires the correct main upload attempt and successful deliv
   const job = {
     name: 'EASY TestFlight 7 ' + source,
     conclusion: 'success',
-    steps: [{ name: 'Upload to internal TestFlight', conclusion: 'success' }],
+    steps: [
+      {
+        name: 'Upload to internal TestFlight',
+        conclusion: 'success',
+        completed_at: '2026-12-27T02:45:49Z',
+      },
+    ],
   };
   const rows = {
     'actions/artifacts?name=easy-ios-receipt-7&per_page=2': {
@@ -702,7 +715,14 @@ test('EASY receipt requires the correct main upload attempt and successful deliv
       artifacts: [artifact],
     },
     'actions/runs/42': run,
-    'actions/runs/42/attempts/2/jobs?per_page=100': { jobs: [job] },
+    'actions/runs/42/attempts/1/jobs?per_page=100': {
+      total_count: 1,
+      jobs: [job],
+    },
+    'actions/runs/42/attempts/2/jobs?per_page=100': {
+      total_count: 1,
+      jobs: [{ name: 'Android' }],
+    },
   };
   const get = (key) => rows[key];
   assert.equal(receipt('7', '', get), source);
@@ -720,6 +740,15 @@ test('EASY receipt requires the correct main upload attempt and successful deliv
     assert.throws(() => receipt('7', '7:' + source, get));
     target[key] = original;
   }
+  const copy = structuredClone(job);
+  copy.id = 43;
+  rows['actions/runs/42/attempts/2/jobs?per_page=100'].jobs = [copy];
+  assert.equal(receipt('7', '', get), source);
+  copy.name = 'EASY TestFlight 7 ' + 'c'.repeat(40);
+  assert.throws(() => receipt('7', '', get));
+  copy.name = job.name;
+  copy.steps[0].completed_at = '2026-12-27T02:45:50Z';
+  assert.throws(() => receipt('7', '', get), /unique/u);
   const none = () => ({ total_count: 0, artifacts: [] });
   assert.equal(receipt('7', '7:' + source, none), source);
   assert.throws(() => receipt('7', '6:' + source, none));
@@ -800,4 +829,19 @@ test('wide comparisons read complete Git trees for EASY and skip unrelated chang
   assert.throws(() =>
     treeDiff(['apps/easy'], old, tip, () => ({ truncated: true }))
   );
+});
+
+test('EASY rejects unresolved Apple deliveries before planning or retry, even without a receipt', async () => {
+  const { unused } = await train();
+  const empty = { total_count: 0, artifacts: [] };
+  unused('8', () => empty);
+  for (const kind of ['attempt', 'receipt']) {
+    const read = (path) =>
+      path.includes('easy-ios-' + kind + '-8')
+        ? { total_count: 1, artifacts: [{}] }
+        : empty;
+    assert.throws(() => unused('8', read), /Reconcile/u);
+  }
+  assert.throws(() => unused('8', () => ({})));
+  assert.throws(() => unused('', () => empty));
 });
